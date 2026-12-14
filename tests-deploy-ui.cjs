@@ -1,0 +1,10 @@
+const {chromium}=require('playwright');
+const {spawn}=require('node:child_process');
+const {mkdtempSync,rmSync}=require('node:fs');
+const {tmpdir}=require('node:os');
+const {join}=require('node:path');
+const {once}=require('node:events');
+const assert=require('node:assert/strict');
+(async()=>{const folder=mkdtempSync(join(tmpdir(),'chipz-deploy-ui-')),server=spawn(process.execPath,['server.mjs'],{env:{...process.env,CHIPZ_DB:join(folder,'test.sqlite'),CHIPZ_PORT:'3467'},stdio:['ignore','pipe','pipe']});let browser;
+try{await once(server.stdout,'data');browser=await chromium.launch({executablePath:'/usr/bin/chromium',headless:true,args:['--no-sandbox']});const page=await browser.newPage({viewport:{width:390,height:844}}),errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto('http://127.0.0.1:3467/admin');await page.locator('[name=name]').fill('Admin Teste');await page.locator('[name=email]').fill('admin@example.test');await page.locator('[name=password]').fill('TestingOnly!2026');await page.locator('#authform button').click();await page.locator('#mobile-menu').click();await page.locator('#server-panel').click();await page.getByRole('heading',{name:'Servidor Chipz.IA'}).waitFor();assert.ok(await page.locator('dialog').getByText('0.25.5',{exact:true}).isVisible());await page.locator('#dialog-form [type=submit]').click();await page.locator('#new-chat').click();await page.locator('[name=title]').fill('Mobile Teste');await page.locator('#dialog-form [type=submit]').click();await page.locator('#gateway-mode').waitFor();assert.ok(await page.locator('#gateway-mode option[value=documents]').count());assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390);assert.deepEqual(errors,[]);console.log('Mobile: login, painel servidor, novo chat e seletor sem overflow horizontal OK.');}
+finally{await browser?.close();if(server.exitCode===null){server.kill();await once(server,'exit');}rmSync(folder,{recursive:true,force:true});}})().catch(e=>{console.error(e);process.exitCode=1;});

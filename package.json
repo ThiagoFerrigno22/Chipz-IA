@@ -1,0 +1,37 @@
+{
+  "name": "chipz-ia",
+  "version": "0.1.0-alpha",
+  "description": "Self-hosted, zero-dependency multi-AI workspace with project isolation, structured memory handoffs, local Work file editing, and official API gateways.",
+  "license": "Apache-2.0",
+  "author": "Thiago Alves Caratin Ferrigno",
+  "homepage": "https://github.com/ThiagoFerrigno22/Chipz-IA#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ThiagoFerrigno22/Chipz-IA.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ThiagoFerrigno22/Chipz-IA/issues"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "keywords": [
+    "ai",
+    "llm",
+    "self-hosted",
+    "multi-provider",
+    "gemini",
+    "groq",
+    "nvidia-nim",
+    "ollama",
+    "cloudflare-workers-ai",
+    "workspace",
+    "nodejs",
+    "sqlite"
+  ],
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test tests.mjs tests-ollama.mjs tests-memory.mjs tests-cloud.mjs tests-nvidia.mjs tests-work.mjs tests-runner.mjs tests-deploy.mjs tests-public.mjs tests-community.mjs"
+  }
+}

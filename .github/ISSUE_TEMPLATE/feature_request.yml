@@ -1,0 +1,28 @@
+name: Feature Request
+description: Suggest an improvement or new capability for Chipz.IA
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or Motivation
+      description: What problem does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe how you envision this working within Chipz.IA's zero-dependency architecture.
+    validations:
+      required: true
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Alignment Check
+      options:
+        - label: Uses official APIs or local execution only (no consumer session scraping)
+          required: true
+        - label: Preserves project isolation and explicit user consent before paid/external calls
+          required: true

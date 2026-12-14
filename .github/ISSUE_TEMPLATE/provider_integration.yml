@@ -1,0 +1,31 @@
+name: AI Provider Integration
+description: Propose or volunteer to add a new official AI provider adapter
+title: "[Provider]: "
+labels: ["enhancement", "help wanted"]
+body:
+  - type: input
+    id: provider
+    attributes:
+      label: Provider Name & Official API Docs URL
+      placeholder: "e.g. Anthropic Claude — https://docs.anthropic.com/"
+    validations:
+      required: true
+  - type: dropdown
+    id: modality
+    attributes:
+      label: Modality
+      options:
+        - Chat (Text)
+        - Work (File Editing)
+        - Images
+        - Audio
+        - Video
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Implementation Notes
+      description: Free-tier availability, authentication header format, rate-limit behavior, and proposed models.
+    validations:
+      required: true

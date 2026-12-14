@@ -1,0 +1,148 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {spawn} from 'node:child_process';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {once} from 'node:events';
+import {WORK_NVIDIA_MODEL,WORK_NVIDIA_MODELS,WORK_TOOLS,requestWorkStep,runWork,runProjectWork,workName} from './work.mjs';
+import {projectZip,inspectProject,previewHtml} from './work-assets.mjs';
+test('Work adapter: supported models, safe diagnostics and pending status without resubmission',async t=>{
+  let response,body,requests=[];
+  const url='https://integrate.api.nvidia.com/v1',rid='3fa85f64-5717-4562-b3fc-2c963f66afa6';
+  const final=()=>Response.json({choices:[{message:{content:'Terminado'},finish_reason:'stop'}],usage:{total_tokens:5}});
+  t.mock.method(globalThis,'fetch',async(u,opts)=>{
+    assert.equal(opts.headers.Authorization,'Bearer fake');assert.equal(opts.redirect,'error');requests.push([u,opts.method]);
+    if(opts.method==='GET'){assert.equal(u,url+'/status/'+rid);return final();}
+    assert.equal(u,url+'/chat/completions');body=JSON.parse(opts.body);if(response instanceof Error)throw response;return response;
+  });
+  const call=(model=WORK_NVIDIA_MODEL)=>requestWorkStep({key:'fake',model,messages:[{role:'user',content:'test'}],tools:WORK_TOOLS});
+  for(const m of WORK_NVIDIA_MODELS){response=final();assert.equal((await call(m.id)).total,5);assert.equal(body.model,m.id);assert.equal(body.tools.length,3);assert.equal(body.stream,false);for(const [k,v] of Object.entries(m.params))assert.equal(body[k],v);}
+  await assert.rejects(call('moonshotai/kimi-k3.1-pro'),{status:400});
+  response=new DOMException('secret','TimeoutError');await assert.rejects(call(),e=>e.status===504&&!e.message.includes('secret'));
+  response=Object.assign(new Error('secret'),{cause:{code:'ENOTFOUND'}});await assert.rejects(call(),/DNS/);
+  for(const status of [401,403,404,422,500]){response=new Response('secret',{status});await assert.rejects(call(),e=>e.status===502&&e.message.includes(String(status))&&!e.message.includes('secret'));}
+  response=new Response('{}',{status:429});await assert.rejects(call(),{status:429});
+  response=new Response('{}',{status:202});await assert.rejects(call(),{status:503});
+  requests=[];response=Response.json({requestId:rid},{status:202});assert.equal((await call()).total,5);assert.deepEqual(requests,[[url+'/chat/completions','POST'],[url+'/status/'+rid,'GET']]);
+});
+test('Work refuses unauthorized tools and unreviewed revisions',async()=>{
+  const run=(name,args,extra={})=>runWork({prompt:'teste',context:'',files:[{name:'x.md',content:'original',revision:1}],allowCreate:false,allowUpdate:true,...extra,request:async()=>({finish:'tool_calls',message:{tool_calls:[{id:'x',type:'function',function:{name,arguments:JSON.stringify(args)}}]}})});
+  assert.throws(()=>workName('../escape.md'),{status:400});
+  assert.throws(()=>workName('CON.txt'),{status:400});
+  await assert.rejects(run('terminal',{}),{status:403});
+  await assert.rejects(run('write_file',{name:'x.md',content:'bad',expected_revision:1}),{status:403});
+  await assert.rejects(run('write_file',{name:'y.md',content:'bad',expected_revision:0}),{status:403});
+  await assert.rejects(run('write_file',{name:'x.md',content:'bad',expected_revision:0}),{status:409});
+});
+test('Fast Work stages one request, selected file only; still enforces authorization and revisions',async()=>{
+  const files=[{name:'x.md',content:'original',revision:2},{name:'y.md',content:'privado',revision:1}];let count=0;
+  const go=(name,revision,extra={})=>runWork({prompt:'adicione linha',context:'',files,allowCreate:false,allowUpdate:true,fast:true,selected:'x.md',...extra,request:async(messages,tools)=>{count++;assert.equal(tools.length,1);assert.ok(!messages[1].content.includes('privado'));return {finish:'tool_calls',message:{tool_calls:[{id:'x',type:'function',function:{name:'write_file',arguments:JSON.stringify({name,expected_revision:revision,content:'original\nnova linha'})}}]}};}});
+  const result=await go('x.md',2);assert.equal(count,1);assert.deepEqual(result.changes,[{name:'x.md',revision:3,content:'original\nnova linha'}]);
+  await assert.rejects(go('y.md',1),{status:403});await assert.rejects(go('x.md',1),{status:409});await assert.rejects(go('x.md',2,{allowUpdate:false}),{status:403});
+  await assert.rejects(runWork({prompt:'crie arquivo',context:'',files,allowCreate:true,allowUpdate:false,fast:true,request:async()=>({finish:'stop',message:{content:'Arquivo criado'}})}),/Nenhum arquivo alterado/);
+});
+test('Project mode handles complete and partial batches, retries static errors, denies unplanned paths',async()=>{
+  const manifest=['index.html','assets/main.js','assets/style.css'],contents=['<script src="assets/main.js"></script><link rel="stylesheet" href="assets/style.css">','let x=1;','body{color:gold}'];
+  const output=(names,invalid=false)=>({finish:'tool_calls',message:{tool_calls:[{type:'function',function:{name:'write_project',arguments:JSON.stringify({manifest,files:names.map(name=>({name,content:invalid&&name.endsWith('.js')?'let = ;':contents[manifest.indexOf(name)],expected_revision:0}))})}}]}});
+  const base={prompt:'app',context:'',files:[],allowCreate:true,allowUpdate:false,expected:manifest,validate:changes=>inspectProject(changes).issues};
+  let calls=0;const one=await runProjectWork({...base,request:async()=>{calls++;return output(manifest);}});assert.equal(calls,1);assert.equal(one.changes.length,3);
+  calls=0;const multi=await runProjectWork({...base,request:async(messages)=>{const p=JSON.parse(messages[1].content);calls++;return output(calls===1?manifest.slice(0,1):p.pending,calls===2);}});assert.equal(calls,3);assert.equal(multi.changes.length,3);
+  await assert.rejects(runProjectWork({...base,expected:['different.md'],request:async()=>output(manifest)}),/lista de entregáveis/);
+  await assert.rejects(runProjectWork({...base,files:[{name:'index.html',revision:1,content:'x'}],request:async()=>output(manifest)}),{status:403});
+  assert.throws(()=>workName('assets/../bad.js'));assert.throws(()=>workName('C:/bad.js'));assert.throws(()=>workName('con/x.js'));
+  const zip=projectZip(one.changes);assert.equal(zip.readUInt32LE(),0x04034b50);assert.equal(zip.readUInt16LE(zip.length-12),3);
+  const preview=previewHtml(one.changes,'index.html');assert.match(preview,/data:text\/javascript;base64,/);assert.match(preview,/data:text\/css;base64,/);
+});
+test('Work API: isolated files, revision history, atomic failure, quota and permissions',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'chipz-work-')),port=3461,base='http://127.0.0.1:'+port;
+  const proc=spawn(process.execPath,['--import','./tests-work-mock.mjs','server.mjs'],{env:{...process.env,CHIPZ_DB:join(dir,'db.sqlite'),CHIPZ_PORT:String(port)},stdio:['ignore','pipe','pipe']});
+  t.after(async()=>{if(proc.exitCode===null){proc.kill();await once(proc,'exit');}rmSync(dir,{recursive:true,force:true});});
+  await Promise.race([once(proc.stdout,'data'),once(proc,'exit').then(()=>{throw Error('Servidor não iniciou')})]);
+  async function req(path,method='GET',body,cookie,portal='admin'){
+    const r=await fetch(base+(portal==='admin'?'/admin/api':'/api')+path,{method,headers:{...(cookie?{cookie}:{}),...(method==='GET'?{}:{'content-type':'application/json','x-chipz-request':'1'})},body:body===undefined?undefined:JSON.stringify(body)});
+    return {status:r.status,data:await r.json(),cookie:r.headers.get('set-cookie')?.split(';')[0]};
+  }
+  const pw='TestingOnly!2026',admin=(await req('/setup','POST',{name:'Admin',email:'admin@example.test',password:pw})).cookie;
+  const a=(path,method='GET',body)=>req(path,method,body,admin);
+  await a('/users','POST',{name:'Maria',login:'maria',password:pw});
+  const member=(await req('/login','POST',{login:'maria',password:pw},undefined,'project')).cookie;
+  const m=(path,method='GET',body)=>req(path,method,body,member,'project');
+  const p=(await a('/projects')).data[0],other=(await m('/projects')).data[0],p2=(await a('/projects','POST',{name:'Outro projeto'})).data;
+  const pp='/projects/'+p.id,wp=pp+'/work',c=(await a(pp+'/chats','POST',{title:'Work',provider:'gpt'})).data,cp='/chats/'+c.id;
+  const memberChat=(await m('/projects/'+other.id+'/chats','POST',{title:'Maria',provider:'gpt'})).data;
+  await m('/chats/'+memberChat.id+'/messages','POST',{role:'user',content:'OUTRO_PROJETO'});
+  const payload={model:WORK_NVIDIA_MODEL,consent:true,allow_create:true,allow_update:true};
+  const task=(content,model=WORK_NVIDIA_MODEL)=>a(cp+'/work','POST',{...payload,content,model});
+  assert.equal((await task('CRIAR')).status,403);
+  assert.equal((await a('/integrations/cloud/nvidia','POST',{key:'nvapi_testing_1234567890',model:WORK_NVIDIA_MODEL,daily_limit:8,global_limit:12,enabled:true,free_confirmed:true})).status,200);
+  await a(pp+'/cloud/nvidia','PATCH',{allowed:true});await a(pp+'/gateway','PATCH',{work:true,images:false});
+  assert.equal((await a(pp+'/gateway')).data.modes.find(x=>x.id==='work').status,'available');
+  assert.equal((await a(wp)).data.models.length,2);
+  assert.equal((await task('CRIAR','moonshotai/kimi-k3.1-pro')).status,400);
+  assert.equal((await m('/projects/'+other.id+'/work')).status,403);
+  assert.equal((await m('/projects/'+other.id+'/work/runner')).status,403);
+  assert.equal((await m('/projects/'+other.id+'/work/documents')).status,403);
+  assert.equal((await a(wp+'/documents','POST',{file:'teste.md',format:'pdf',revision:1,consent:false})).status,400);
+  assert.equal((await a(wp+'/documents','POST',{file:'teste.md',format:'pdf',revision:1,consent:true})).status,409);
+  assert.equal((await a(wp+'/runner','POST',{entry:'main.py',files:['main.py'],mode:'run',consent:false})).status,400);
+  assert.equal((await a(wp+'/runner','POST',{entry:'main.py',files:['main.py'],mode:'run',consent:true})).status,404);
+  assert.equal((await m('/chats/'+memberChat.id+'/work','POST',{...payload,content:'CRIAR'})).status,403);
+  assert.equal((await a(cp+'/work','POST',{...payload,content:'CRIAR',consent:false})).status,400);
+  const created=await task('CRIAR');assert.equal(created.status,201,JSON.stringify(created.data));assert.deepEqual(created.data.changes,[{name:'teste.md',revision:1}]);
+  assert.equal((await a(wp+'/files/teste.md')).data.content,'Versão 1');
+  assert.equal((await a('/projects/'+p2.id+'/work/files/teste.md')).status,404);
+  const updated=await task('ALTERAR',WORK_NVIDIA_MODELS[1].id);assert.equal(updated.status,201,JSON.stringify(updated.data));assert.equal(updated.data.message.model,WORK_NVIDIA_MODELS[1].id);
+  assert.equal((await a(wp+'/files/teste.md')).data.content,'Versão 2');
+  assert.equal((await a(wp+'/files/teste.md?revision=1')).data.content,'Versão 1');
+  assert.equal((await task('FALHAR')).status,429);
+  assert.equal((await a(wp+'/files/falha.md')).status,404);
+  assert.equal((await task('CAMINHO')).status,400);
+  assert.equal((await task('CRIAR')).status,429);
+  const detail=(await a(cp)).data;assert.equal(detail.chat.provider,'gpt');assert.equal(detail.messages.length,4);assert.match(detail.messages[3].content,/teste.md \(v2\)/);assert.ok(detail.messages.every(m=>m.provider==='nvidia-work'));
+  assert.equal((await a(wp)).data.remaining,0);
+  assert.equal((await a(wp+'/files','POST',{name:'manual.txt',content:'manual',consent:true})).status,201);
+  assert.equal((await a(wp+'/files','POST',{name:'manual.txt',content:'overwrite',consent:true})).status,409);
+  assert.equal((await a('/integrations/cloud/groq','POST',{key:'gsk_testing_1234567890',model:'openai/gpt-oss-20b',daily_limit:12,global_limit:12,enabled:true,free_confirmed:true})).status,200);
+  await a(pp+'/cloud/groq','PATCH',{allowed:true});
+  const fast=(content,extra={})=>a(cp+'/work','POST',{...payload,mode:'fast',model:'openai/gpt-oss-20b',content,allow_update:false,...extra});
+  assert.equal((await a(wp)).data.model,'openai/gpt-oss-20b');
+  const fc=await fast('FASTCRIAR');assert.equal(fc.status,201,JSON.stringify(fc.data));assert.equal(fc.data.calls,1);assert.equal(fc.data.message.provider,'groq-work');
+  const fe=await fast('FASTALTERAR',{allow_update:true,file:'teste.md'});assert.equal(fe.status,201,JSON.stringify(fe.data));assert.equal(fe.data.calls,1);assert.ok(Number.isFinite(fe.data.elapsed_ms));assert.equal((await a(wp+'/files/teste.md')).data.content,'Versão 2\nVersão 3');assert.equal((await a(wp+'/files/teste.md?revision=2')).data.content,'Versão 2');
+  assert.equal((await fast('FASTALTERAR',{allow_update:true})).status,400);assert.equal((await fast('FASTFALHAR')).status,429);
+  const plan=['index.html','assets/style.css','assets/main.js'],batch=(content,expected)=>fast(content,{mode:'project',expected});
+  const completed=await batch('PROJETO',plan);assert.equal(completed.status,201,JSON.stringify(completed.data));assert.equal(completed.data.calls,2);assert.equal(completed.data.changes.length,3);
+  assert.equal((await a(wp+'/files/'+encodeURIComponent('assets/main.js'))).status,200);
+  const inspection=await a(wp+'/inspect');assert.equal(inspection.data.issues.length,0);
+  const preview=await fetch(base+'/admin/api'+wp+'/preview?interactive=1',{headers:{cookie:admin}});assert.equal(preview.status,200);assert.match(preview.headers.get('content-security-policy'),/^sandbox allow-scripts;/);assert.ok(!preview.headers.get('content-security-policy').includes('allow-same-origin'));assert.match(await preview.text(),/data:text\/javascript;base64,/);
+  const zip=await fetch(base+'/admin/api'+wp+'/export',{headers:{cookie:admin}});assert.equal(zip.status,200);assert.equal(zip.headers.get('content-type'),'application/zip');assert.equal(Buffer.from(await zip.arrayBuffer()).readUInt32LE(),0x04034b50);
+  assert.equal((await m('/projects/'+other.id+'/work/inspect')).status,403);
+  const failed=await batch('PROJETO_FALHA',['incompleto.txt','pendente.txt']);assert.equal(failed.status,429);assert.equal((await a(wp+'/files/incompleto.txt')).status,404);
+  assert.equal((await a(wp+'/files/'+encodeURIComponent('assets/main.js'),'PATCH',{content:'let z=1;',expected_revision:1,consent:true})).status,200);assert.equal((await a(wp+'/files/'+encodeURIComponent('assets/main.js')+'?revision=1')).data.content,'document.body.dataset.ready="yes";');assert.equal((await a(wp+'/files/'+encodeURIComponent('assets/main.js'),'PATCH',{content:'x',expected_revision:1,consent:true})).status,409);
+  const local=(content,expected,local_files)=>fast(content,{mode:'project',expected,local_files,allow_update:true});
+  const proposal=await local('EDITAR_PC',['teste.md','novo.md'],[{name:'teste.md',content:'arquivo do Windows'}]);
+  assert.equal(proposal.status,201,JSON.stringify(proposal.data));
+  assert.deepEqual(proposal.data.proposed_files.map(({name,revision})=>({name,revision})),[
+    {name:'teste.md',revision:2},{name:'novo.md',revision:1}
+  ]);
+  assert.equal((await a(wp+'/files/teste.md')).data.content,'Versão 2\nVersão 3');
+  assert.equal((await a(wp+'/files/novo.md')).status,404);
+  assert.equal((await local('EDITAR_PC',['teste.md'],[{name:'outro.md',content:'fora da lista'}])).status,400);
+  const automatic=await local('EDITAR_PC',[],[{name:'teste.md',content:'arquivo do Windows'}]);
+  assert.equal(automatic.status,201,JSON.stringify(automatic.data));
+  assert.equal(automatic.data.proposed_files[0].name,'teste.md');
+  assert.equal((await a(wp+'/files/teste.md')).data.content,'Versão 2\nVersão 3');
+  const memberProject='/projects/'+other.id;
+  await a(memberProject+'/cloud/groq','PATCH',{allowed:true});
+  await a(memberProject+'/gateway','PATCH',{work:true,images:false});
+  const dedicated=await m(memberProject+'/chats','POST',{title:'Work',chat_kind:'work'});
+  assert.equal(dedicated.status,201);
+  assert.equal(dedicated.data.chat_kind,'work');
+  assert.equal((await m(memberProject+'/chats','POST',{title:'Work',chat_kind:'work'})).data.id,dedicated.data.id);
+  assert.equal((await m('/chats/'+dedicated.data.id)).data.messages.length,0);
+  assert.equal((await m('/chats/'+dedicated.data.id+'/generate','POST',{content:'Chat geral'})).status,409);
+  assert.equal((await m('/chats/'+memberChat.id)).data.messages.length,1);
+  await a(pp+'/cloud/groq','PATCH',{allowed:false});assert.equal((await fast('FASTCRIAR')).status,403);
+  await a(pp+'/gateway','PATCH',{work:false,images:false});
+  assert.equal((await task('CRIAR')).status,403);
+});

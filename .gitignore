@@ -1,0 +1,27 @@
+# Runtime data & local secrets (NEVER commit)
+data/
+backups/
+restauracoes/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+provider.key
+.env
+.env.*
+!.env.example
+remote-origin.txt
+public-access.json
+public-access.json.tmp
+
+# Dependencies & tooling
+node_modules/
+npm-debug.log*
+*.log
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.tmp
