@@ -56,3 +56,67 @@ test('Handoff: campos independentes, detalhes antigos e conteúdo incerto sem pr
   assert.ok(!m.excerpts.some(r=>r.section==='facts'&&/8080|teste-model/.test(r.content)));
   assert.match(text,/server.mjs/);assert.match(text,/REFERÊNCIAS NÃO CONFIRMADAS/);
 });
+
+for (const sample of [
+  {
+    language:'English', label:'The port for', verb:'is', correction:'Correction:',
+    code:'The code for Atlas is A-41.', endpoint:'The endpoint for Atlas is atlas-v3.'
+  },
+  {
+    language:'Spanish', label:'El puerto de', verb:'es', correction:'Corrección:',
+    code:'El código de Atlas es A-41.', endpoint:'El endpoint de Atlas es atlas-v3.'
+  }
+]) {
+  test(sample.language+': a user correction replaces one port without changing a second project',()=>{
+    const port=(name,value)=>sample.label+' '+name+' '+sample.verb+' '+value+'.';
+    const rows=[
+      row(1,port('Atlas',3001)),row(2,port('Atlas-2',4010)),
+      row(3,port('Atlas',5001),'assistant'),
+      row(4,sample.correction+' '+port('ATLAS',3002)),
+      row(5,port('Atlas',5002),'assistant'),row(6,port('Atlas',5003),'user',1)
+    ];
+    const memory=selectMemory(rows,{query:'Atlas',budget:1800});
+    const text=handoffText('Ports',memory);
+    assert.doesNotMatch(text,/3001|5001|5002|5003/);
+    assert.match(text,/3002/);
+    assert.match(text,/4010/);
+    const facts=memory.excerpts.filter(r=>r.section==='facts');
+    assert.equal(facts.length,2);
+    assert.ok(facts.some(r=>r.id==='4'&&r.value==='3002'));
+    assert.ok(facts.some(r=>r.id==='2'&&r.value==='4010'));
+  });
+  test(sample.language+': track different fields and ignore a question about the same code',()=>{
+    const memory=selectMemory([row(1,sample.code),row(2,sample.endpoint),
+      row(3,sample.correction+' '+sample.code.replace('A-41','A-42')),
+      row(4,sample.code.replace('A-41.','A-43?'))]);
+    const facts=memory.excerpts.filter(r=>r.section==='facts');
+    assert.deepEqual(facts.map(r=>r.value).sort(),['A-42','atlas-v3']);
+    assert.doesNotMatch(handoffText('Atlas',memory),/A-41/);
+  });
+}
+
+test('Memory: keep uncertain, historical and non-numeric port statements out of facts',()=>{
+  const statements=[
+    'The port for Atlas was 3001.', 'The port for Atlas is not 3001.',
+    'The port for Atlas is open.', 'Maybe the port for Atlas is 3001.',
+    'El puerto de Atlas no es 3001.', 'El puerto de Atlas era 3001.',
+    'El puerto de Atlas es incorrecto.', '¿El puerto de Atlas es 3001?',
+    'The code review is complete.', 'El código de Atlas es desconocido.',
+    'The port for Atlas is 65536.', 'El puerto de Atlas es 3001.5.',
+    'The port for Atlas West is 3001.', 'El puerto de Atlas está en 3001.'
+  ];
+  for(const text of statements)assert.equal(selectMemory([row(1,text)]).facts,0,text);
+});
+
+test('Memory: correct named endpoints and identifiers while preserving distinct scopes',()=>{
+  const rows=[
+    row(1,'Endpoint NORTH is edge-1.'),row(2,'Correction: Endpoint NORTH is edge-2.'),
+    row(3,'The identifier for Nova is N-1.'),row(4,'The identifier for Atual is A-2.'),
+    row(5,'El código del equipo Río es R-3.'),row(6,'El código del equipo Rio es R-4.'),
+    row(7,'Corrección: el codigo del equipo RÍO es R-5.'.normalize('NFD'))
+  ];
+  const memory=selectMemory(rows);
+  const facts=memory.excerpts.filter(r=>r.section==='facts');
+  assert.deepEqual(facts.map(r=>r.value).sort(),['A-2','N-1','R-4','R-5','edge-2']);
+  assert.doesNotMatch(handoffText('IDs',memory),/edge-1|R-3/);
+});

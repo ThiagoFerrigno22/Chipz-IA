@@ -13,11 +13,37 @@ function fieldKey(label){
   if(key==='codigo'||key==='codigo de projeto'||key==='codigo do projeto')key='codigo do projeto';
   return key;
 }
+// English and Spanish declarations use a numeric port or an ID containing a
+// digit. Ordinary prose like "the port is open" stays in context.
+const englishField=/^(?:correction\s*:\s*)?(?:the\s+)?(port|code|project code|identifier|endpoint)(?:\s+(.{1,80}))?\s+is\s+(\S+)$/iu;
+const spanishField=/^(?:correcci[oó]n\s*:\s*)?(?:el\s+)?(puerto|c[oó]digo|identificador|endpoint)(?:\s+(.{1,80}))?\s+es\s+(\S+)$/iu;
+const englishScope=/^(?:for|of)\s+(?:(?:device|server|project)\s+)?[\p{L}\p{N}_-]{1,64}$/iu;
+const spanishScope=/^del?\s+(?:(?:equipo|servidor|proyecto)\s+)?[\p{L}\p{N}_-]{1,64}$/iu;
+function localizedAssignment(text){
+  const english=text.match(englishField);
+  const match=english||text.match(spanishField);
+  if(!match)return null;
+  const [,field,scope,raw]=match;
+  const qualifier=english?englishScope:spanishScope;
+  if(scope&&!qualifier.test(scope)){
+    // Also allow a symbolic name, e.g. "Endpoint NORTH is edge-1".
+    if(!/^(endpoint|identifier|identificador)$/i.test(field)||!/^[A-Z][A-Z0-9_-]{2,63}$/.test(scope))return null;
+  }
+  const value=raw.replace(/[.!;]$/,'');
+  if(/^(port|puerto)$/i.test(field)){
+    if(!/^\d{1,5}$/.test(value)||Number(value)>65535)return null;
+  }else if(!/^[\p{L}\p{N}_][\p{L}\p{N}_-]{0,119}$/u.test(value)||!/\d/.test(value)){
+    return null;
+  }
+  // Normalize the field spelling but keep accents in project names.
+  const key=norm(field)+(scope?' '+scope.toLowerCase().replace(/\s+/g,' '):'');
+  return {key,value};
+}
 function assignment(text){
   const clean=text.trim().replace(/^(?:corre[cç][aã]o|atualiza[cç][aã]o)\s*:\s*/i,'');
   // Tentative, reported or historical statements are not promoted.
   if(/\?|\b(?:nao|talvez|possivelmente|anterior|antig[oa]|era|se fosse|exemplo|suposto|sera|deveria|poderia)\b/i.test(norm(clean)))return null;
-  const match=clean.match(fieldPattern);if(!match)return null;
+  const match=clean.match(fieldPattern);if(!match)return localizedAssignment(text.trim().normalize('NFC'));
   const label=match[1].trim(),value=match[2].trim().replace(/[.!;]+$/,'').replace(/^["'`]+|["'`]+$/g,'');
   if(!scalar.test(value)&&!(/^(nome|or[cç]amento|prazo|modelo|vers[aã]o)\b/i.test(label)&&value.length<=80&&/^[\p{L}\p{N} .,_:/@$+-]+$/u.test(value)&&!/[!?;]/.test(value)&&value.split(/\s+/).length<=6))return null;
   if(/^(?:nao|não|desconhecido|indefinido|qual|nenhum)$/i.test(value))return null;

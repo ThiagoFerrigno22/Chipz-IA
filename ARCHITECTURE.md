@@ -25,6 +25,12 @@ Chipz.IA is intentionally built with **zero npm runtime dependencies**, running 
 | `recover-admin.mjs` | Local CLI utility for resetting a locked-out admin password with automatic pre-recovery backup. |
 | `public/` | Vanilla SPA frontend (`index.html`, `app.js`, `style.css`, `v2.css`, `logo.png`). |
 
+## Structured memory corrections
+
+For example, after `The port for Atlas is 3001.` and `Correction: the port for Atlas is 3002.`, the handoff keeps 3002 as the current user fact. The Spanish pair `El puerto de Atlas es 3001.` and `Corrección: el puerto de Atlas es 3002.` works the same way.
+
+The English and Spanish rules cover explicit `is` / `es` statements with numeric ports or digit-bearing codes, identifiers and endpoint IDs. Repeat the same field and project label when correcting a value. The matcher keeps different projects separate and does not translate labels across languages. Questions and assistant suggestions cannot replace user facts.
+
 ## Data & Persistence
 
 - **Database:** SQLite (`data/chipz.sqlite`) in WAL mode with `PRAGMA foreign_keys = ON`.
