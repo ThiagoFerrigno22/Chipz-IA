@@ -7,6 +7,7 @@ Chipz.IA is intentionally built with **zero npm runtime dependencies**, running 
 | File / Directory | Responsibility |
 |---|---|
 | `server.mjs` | Core HTTP server, SQLite schema/migrations, authentication, RBAC, CSRF, encrypted secret vault, chat/work/image endpoints, and audit logging. |
+| `video-jobs.mjs` | [Durable video jobs](docs/VIDEO_JOBS.md) for the planned video modality. No HTTP route is enabled. |
 | `server-deploy.mjs` | Version constant, remote HTTPS origin validation, CSRF write checks (`allowWrite`), and `localOnly` route restrictions. |
 | `server-public.mjs` | Optional secondary reverse-proxy listener (`127.0.0.1:3435`) with an explicit allowlist of public-safe routes (`publicRoute`). |
 | `gateway.mjs` | Modality catalog (`chat`, `work`, `images`) and specialist policy validation. |
